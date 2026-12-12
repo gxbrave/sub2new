@@ -126,7 +126,7 @@ tar -xzf sub2new-linux-amd64.tar.gz
 SUB2API_URL=http://127.0.0.1:8080 SUB2NEW_LISTEN_ADDR=:8081 ./sub2new
 ```
 
-Release 同时提供 `checksums.txt`、`docker-compose.yml` 和 `.env.example`。自行编译可执行 `make linux-amd64`。
+Release 同时提供 `checksums.txt`、`docker-compose.yml` 和 `env.example`（下载后保存为 `.env`）。自行编译可执行 `make linux-amd64`。
 
 ### 发布新版本
 

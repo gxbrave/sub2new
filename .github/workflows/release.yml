@@ -33,9 +33,10 @@ jobs:
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o dist/sub2new ./cmd/sub2new
           tar -czf dist/sub2new-linux-amd64.tar.gz -C dist sub2new
-          cp docker-compose.yml .env.example dist/
+          cp docker-compose.yml dist/
+          cp .env.example dist/env.example
           cd dist
-          sha256sum sub2new-linux-amd64.tar.gz docker-compose.yml .env.example > checksums.txt
+          sha256sum sub2new-linux-amd64.tar.gz docker-compose.yml env.example > checksums.txt
       - uses: docker/setup-buildx-action@v3
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -74,10 +75,10 @@ jobs:
           - Balance queries adapt Sub2API `/v1/usage` without requiring a dashboard login.
           - Docker images and the static binary target Linux amd64.
 
-          Deploy with the attached `docker-compose.yml` and `.env.example`:
+          Deploy with the attached `docker-compose.yml` and `env.example`:
 
           ```sh
-          cp .env.example .env
+          cp env.example .env
           # Set SUB2NEW_PORT and SUB2API_URL in .env.
           docker compose pull
           docker compose up -d
@@ -88,4 +89,4 @@ jobs:
           NOTES
           gh release create "$RELEASE_TAG" --verify-tag --latest \
             --title "sub2new $RELEASE_TAG" --notes-file dist/release-notes.md \
-            dist/sub2new-linux-amd64.tar.gz dist/checksums.txt dist/docker-compose.yml dist/.env.example
+            dist/sub2new-linux-amd64.tar.gz dist/checksums.txt dist/docker-compose.yml dist/env.example
