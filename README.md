@@ -2,7 +2,9 @@
 
 `sub2new` 是一个纯 Go 的兼容转换层：给只认识 New API 的客户端提供一个 New API 形状的入口，后端连接已有的 [Sub2API](https://github.com/Wei-Shaw/sub2api)，把用户认证、用户资料、分组、模型、渠道和供应商查询转换为 Sub2API 能处理的请求。
 
-项目的鉴权按用户隔离。代理不配置共享的 Sub2API token：用户通过 `/api/user/login` 登录时，凭据转发给 Sub2API；Sub2API 返回的用户 access token 再由客户端携带到后续请求，代理逐请求转发。因此不同用户不会被合并成一个后端身份。
+在客户端中填写转换层地址和用户自己的 **Sub2API API Key**。分组、供应商、渠道和模型查询统一显示为 `Others`，模型范围由这枚 Key 实际绑定的分组决定。代理不需要配置共享 token，也不存储或修改用户 Key。
+
+账户登录等面板接口仍可转发给 Sub2API，使用的是用户 JWT；JWT 与调用模型使用的 API Key 属于两种凭据。下面的分组和模型查询需要使用 API Key。
 
 ## 已覆盖的首版接口
 
@@ -10,18 +12,40 @@
 - `GET /api/user/self`、`/api/user/groups`、`/api/user/self/groups`、`/api/user/models`
 - `GET /api/models`、`/api/models/`、`/api/channel/models`、`/api/channel/models_enabled`
 - `GET /api/channel/`、`/api/group/`、`/api/vendors/` 的基础查询转换
-- `/v1/*`、`/v1beta/*` 和 `/backend-api/*` 透明透传，支持流式响应
+- `GET /v1/models`、`/models` 返回当前 Key 的模型列表，模型 `owned_by` 统一为 `Others`
+- 其余 `/v1/*`、`/v1beta/*` 和 `/backend-api/*` 请求透传
 - `GET /health`
 
 Sub2API 没有与 New API 完全相同的渠道余额刷新语义，`/api/channel/update_balance` 会经过后端管理员鉴权后返回兼容成功响应；实际供应商账号和余额由 Sub2API 自己管理。
 
-模型广场和可用渠道接口受 Sub2API 自身的功能开关控制；如果对应接口返回空列表，请在 Sub2API 管理端启用模型广场或可用渠道展示。
-
 ### 分组和模型
 
-`/api/user/groups` 使用用户自己的 JWT 获取可见分组；`/api/user/models?group=名称` 使用模型广场数据筛选该分组的模型，省略 `group` 时返回所有可见分组的模型并集。
+`Others` 是当前 API Key 所绑定分组的显示别名。所有查询均通过请求中的 API Key 访问 Sub2API 的 `GET /v1/models`，不依赖模型广场、可用渠道展示或管理员权限。
 
-`/v1/models` 和聊天请求携带的是 Sub2API API Key。Sub2API API Key 固定绑定一个分组，因此这一类请求只能看到和使用该 Key 对应分组的模型。代理不会把多个分组合并成一枚 Key，也不会把一个分组名伪装成另一个分组。要兼容 New API 的 `auto` 多分组路由，需要后续增加虚拟 Key、分组到多枚 Sub2API Key 的映射，以及按模型选择和失败重试逻辑。
+| 客户端接口 | 返回内容 |
+| --- | --- |
+| `/api/user/groups`、`/api/user/self/groups` | 仅 `Others`，格式为 `{"Others":{"ratio":1,"desc":"Others"}}` |
+| `/api/group/` | `["Others"]` |
+| `/api/user/models?group=Others` | 当前 Key 的模型 ID 数组 |
+| `/api/models` | `{"Others":["模型 ID", ...]}` |
+| `/api/models/`、`/api/models/search` | 当前 Key 的模型元数据，供应商 ID 为 `1`、分组为 `Others` |
+| `/v1/models`、`/models`、`/api/channel/models` | 当前 Key 的模型对象列表，`owned_by` 为 `Others` |
+| `/api/channel/models_enabled` | 当前 Key 的模型 ID 数组 |
+| `/api/vendors/` | 仅一个供应商 `Others`（ID `1`） |
+| `/api/channel/` | 仅一个渠道 `Others`，包含当前 Key 的模型 |
+
+省略 `group` 与指定 `group=Others` 返回相同的模型范围；指定其他分组（包括 `auto`）返回空模型列表。展示的 `ratio:1` 是兼容字段，实际计费倍率仍由 Sub2API 决定。列表按每次请求独立获取，不在用户间共享缓存；后端鉴权失败会保留失败结果。
+
+例如，Key A 绑定的分组只有 `gpt-a`，Key B 绑定的分组只有 `claude-b`：两者看到的分组名都为 `Others`，模型分别为 `["gpt-a"]` 和 `["claude-b"]`。
+
+聊天等实际调用继续携带原 API Key，由 Sub2API 按这枚 Key 的真实分组调度。转换层不会修改 Key 的分组或创建额外 Key。
+
+```bash
+curl http://127.0.0.1:8080/api/user/groups \
+  -H "Authorization: Bearer $SUB2API_API_KEY"
+curl 'http://127.0.0.1:8080/api/user/models?group=Others' \
+  -H "Authorization: Bearer $SUB2API_API_KEY"
+```
 
 ## Docker 部署
 
@@ -50,7 +74,7 @@ SUB2API_URL=http://127.0.0.1:8080 ./sub2new
 
 ## 设计边界
 
-New API 的账户密码登录通常使用用户名，而 Sub2API 登录接口使用邮箱；首版把 New API 的 `username` 映射为 Sub2API 的 `email`。登录成功后客户端必须使用返回的 Sub2API Bearer token。管理 API 的写操作和 New API 专有的 access token、支付、插件等接口仍需按实际客户端请求逐步增加映射。
+New API 的账户密码登录通常使用用户名，而 Sub2API 登录接口使用邮箱；首版把 New API 的 `username` 映射为 Sub2API 的 `email`。登录返回的 JWT 用于面板接口，不能代替分组和模型查询所需的 API Key。管理 API 的写操作和 New API 专有的 access token、支付、插件等接口仍需按实际客户端请求逐步增加映射。
 
 请在已获授权的内部部署和合法服务条款范围内使用，并为转换端点配置 HTTPS、访问日志脱敏和入口限流。
 

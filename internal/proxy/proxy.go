@@ -65,6 +65,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.forwardRaw(w, r, r.URL.Path)
 		return
 	}
+	if route.kind == routeDiscovery {
+		h.serveDiscovery(w, r, route.discovery)
+		return
+	}
 
 	body, err := h.readBody(r)
 	if err != nil {
@@ -88,10 +92,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	copyResponseHeaders(w.Header(), headers)
 	if route.responseTransform != nil {
 		responseBody, err = route.responseTransform(responseBody)
-	} else if route.responseTransformWithRequest != nil {
-		responseBody, err = route.responseTransformWithRequest(responseBody, r)
 	}
-	if route.responseTransform != nil || route.responseTransformWithRequest != nil {
+	if route.responseTransform != nil {
 		if err != nil {
 			status = http.StatusBadGateway
 			responseBody, _ = json.Marshal(map[string]any{"success": false, "message": "invalid response from Sub2API"})
@@ -110,18 +112,24 @@ const (
 	routeUnsupported routeKind = iota
 	routeRaw
 	routeMapped
+	routeDiscovery
 )
 
 type route struct {
-	kind                         routeKind
-	targetPath                   string
-	requestTransform             func([]byte) ([]byte, error)
-	responseTransform            func([]byte) ([]byte, error)
-	responseTransformWithRequest func([]byte, *http.Request) ([]byte, error)
+	kind              routeKind
+	targetPath        string
+	requestTransform  func([]byte) ([]byte, error)
+	responseTransform func([]byte) ([]byte, error)
+	discovery         discoveryView
 }
 
 func resolveRoute(method, path string) route {
 	trimmed := strings.TrimSuffix(path, "/")
+	if method == http.MethodGet {
+		if view, ok := resolveDiscovery(path); ok {
+			return route{kind: routeDiscovery, discovery: view}
+		}
+	}
 	if strings.HasPrefix(path, "/v1/") || path == "/v1" || strings.HasPrefix(path, "/v1beta/") || strings.HasPrefix(path, "/backend-api/") {
 		return route{kind: routeRaw}
 	}
@@ -137,22 +145,6 @@ func resolveRoute(method, path string) route {
 		return route{kind: routeMapped, targetPath: "/api/v1/auth/logout", responseTransform: compatResponse}
 	case "/api/user/self":
 		return route{kind: routeMapped, targetPath: "/api/v1/auth/me", responseTransform: transformProfileResponse}
-	case "/api/user/self/groups", "/api/user/groups":
-		return route{kind: routeMapped, targetPath: "/api/v1/groups/available", responseTransform: transformGroupsResponse}
-	case "/api/user/models":
-		return route{kind: routeMapped, targetPath: "/api/v1/model-plaza", responseTransformWithRequest: transformUserModelsResponseForRequest}
-	case "/api/models":
-		return route{kind: routeMapped, targetPath: "/api/v1/model-plaza", responseTransform: transformDashboardModelsResponse}
-	case "/api/models/search", "/api/models/missing", "/api/models/square_usage":
-		return route{kind: routeMapped, targetPath: "/api/v1/model-plaza", responseTransform: transformModelCatalogResponse}
-	case "/api/channel/models", "/api/channel/models_enabled", "/api/channel/tag/models":
-		return route{kind: routeMapped, targetPath: "/api/v1/channels/available", responseTransform: transformOpenAIModelsResponse}
-	case "/api/vendors", "/api/vendors/search":
-		return route{kind: routeMapped, targetPath: "/api/v1/model-plaza", responseTransform: transformVendorResponse}
-	case "/api/group":
-		return route{kind: routeMapped, targetPath: "/api/v1/admin/groups", responseTransform: transformGroupAdminResponse}
-	case "/api/channel":
-		return route{kind: routeMapped, targetPath: "/api/v1/admin/channels", responseTransform: compatResponse}
 	case "/api/token":
 		return route{kind: routeMapped, targetPath: "/api/v1/keys", responseTransform: compatResponse}
 	}
@@ -162,14 +154,7 @@ func resolveRoute(method, path string) route {
 		if strings.HasPrefix(suffix, "/update_balance") {
 			return route{kind: routeMapped, targetPath: "/api/v1/admin/channels", responseTransform: transformNoopBalanceResponse}
 		}
-		if suffix == "/models" || suffix == "/models_enabled" || suffix == "/tag/models" {
-			return route{kind: routeMapped, targetPath: "/api/v1/channels/available", responseTransform: transformOpenAIModelsResponse}
-		}
 		return route{kind: routeMapped, targetPath: "/api/v1/admin/channels" + suffix, responseTransform: compatResponse}
-	}
-	if strings.HasPrefix(trimmed, "/api/group/") {
-		suffix := strings.TrimPrefix(trimmed, "/api/group")
-		return route{kind: routeMapped, targetPath: "/api/v1/admin/groups" + suffix, responseTransform: transformGroupAdminResponse}
 	}
 	if strings.HasPrefix(trimmed, "/api/token/") {
 		suffix := strings.TrimPrefix(trimmed, "/api/token")
@@ -417,6 +402,7 @@ func transformProfileResponse(body []byte) ([]byte, error) {
 
 func transformUser(user map[string]any) map[string]any {
 	out := cloneMap(user)
+	out["group"] = exposedGroup
 	if email := stringValue(user["email"]); stringValue(out["username"]) == "" {
 		out["username"] = email
 	}
@@ -450,168 +436,6 @@ func transformUser(user map[string]any) map[string]any {
 	return out
 }
 
-func transformGroupsResponse(body []byte) ([]byte, error) {
-	value, err := decodeObject(body)
-	if err != nil {
-		return body, nil
-	}
-	if isErrorEnvelope(value) {
-		return compatResponseForMap(value)
-	}
-	groups, _ := value["data"].([]any)
-	out := map[string]any{}
-	for _, item := range groups {
-		group, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		name := stringValue(group["name"])
-		if name == "" {
-			continue
-		}
-		ratio := group["rate_multiplier"]
-		if ratio == nil {
-			ratio = 1
-		}
-		out[name] = map[string]any{"ratio": ratio, "desc": stringValue(group["description"])}
-	}
-	return json.Marshal(map[string]any{"success": true, "message": "", "data": out})
-}
-
-func transformUserModelsResponse(body []byte) ([]byte, error) {
-	if value, err := decodeObject(body); err == nil && isErrorEnvelope(value) {
-		return compatResponseForMap(value)
-	}
-	modelsByPlatform := extractModels(body)
-	models := uniqueModels(modelsByPlatform)
-	return json.Marshal(map[string]any{"success": true, "message": "", "data": models})
-}
-
-func transformUserModelsResponseForRequest(body []byte, request *http.Request) ([]byte, error) {
-	value, err := decodeObject(body)
-	if err != nil {
-		return body, nil
-	}
-	if isErrorEnvelope(value) {
-		return compatResponseForMap(value)
-	}
-	groupName := strings.TrimSpace(request.URL.Query().Get("group"))
-	if groupName == "" || groupName == "auto" {
-		return transformUserModelsResponse(body)
-	}
-
-	data, _ := value["data"].(map[string]any)
-	filtered := map[string][]string{}
-	if data != nil {
-		groups, _ := data["groups"].([]any)
-		for _, raw := range groups {
-			group, ok := raw.(map[string]any)
-			if !ok || stringValue(group["name"]) != groupName {
-				continue
-			}
-			platform := stringValue(group["platform"])
-			for _, model := range plazaModels(group["models"]) {
-				filtered[platform] = appendUnique(filtered[platform], model)
-			}
-		}
-	}
-	return json.Marshal(map[string]any{"success": true, "message": "", "data": uniqueModels(filtered)})
-}
-
-func transformDashboardModelsResponse(body []byte) ([]byte, error) {
-	if value, err := decodeObject(body); err == nil && isErrorEnvelope(value) {
-		return compatResponseForMap(value)
-	}
-	modelsByPlatform := extractModels(body)
-	out := map[string]any{}
-	for platform, models := range modelsByPlatform {
-		out[platform] = models
-	}
-	return json.Marshal(map[string]any{"success": true, "message": "", "data": out})
-}
-
-func transformOpenAIModelsResponse(body []byte) ([]byte, error) {
-	if value, err := decodeObject(body); err == nil && isErrorEnvelope(value) {
-		return compatResponseForMap(value)
-	}
-	models := uniqueModels(extractModels(body))
-	data := make([]map[string]any, 0, len(models))
-	for _, model := range models {
-		data = append(data, map[string]any{"id": model, "object": "model", "created": 0, "owned_by": "sub2api"})
-	}
-	return json.Marshal(map[string]any{"success": true, "message": "", "data": data, "object": "list"})
-}
-
-func transformModelCatalogResponse(body []byte) ([]byte, error) {
-	if value, err := decodeObject(body); err == nil && isErrorEnvelope(value) {
-		return compatResponseForMap(value)
-	}
-	models := uniqueModels(extractModels(body))
-	items := make([]map[string]any, 0, len(models))
-	for _, model := range models {
-		items = append(items, map[string]any{"id": model, "model_name": model, "name": model, "status": 1})
-	}
-	return json.Marshal(map[string]any{"success": true, "message": "", "data": map[string]any{"items": items, "total": len(items), "page": 1, "page_size": len(items)}})
-}
-
-func transformVendorResponse(body []byte) ([]byte, error) {
-	value, err := decodeObject(body)
-	if err != nil {
-		return body, nil
-	}
-	if isErrorEnvelope(value) {
-		return compatResponseForMap(value)
-	}
-	channels, _ := value["data"].([]any)
-	items := make([]map[string]any, 0, len(channels))
-	for _, item := range channels {
-		channel, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		items = append(items, map[string]any{
-			"id":          channel["name"],
-			"name":        channel["name"],
-			"description": channel["description"],
-		})
-	}
-	if data, ok := value["data"].(map[string]any); ok {
-		if groups, ok := data["groups"].([]any); ok {
-			items = items[:0]
-			for _, raw := range groups {
-				group, ok := raw.(map[string]any)
-				if !ok {
-					continue
-				}
-				items = append(items, map[string]any{
-					"id":          group["id"],
-					"name":        group["name"],
-					"description": group["description"],
-					"platform":    group["platform"],
-				})
-			}
-		}
-	}
-	return json.Marshal(map[string]any{"success": true, "message": "", "data": map[string]any{"items": items, "total": len(items), "page": 1, "page_size": len(items)}})
-}
-
-func transformGroupAdminResponse(body []byte) ([]byte, error) {
-	value, err := decodeObject(body)
-	if err != nil {
-		return body, nil
-	}
-	if data, ok := value["data"].(map[string]any); ok {
-		if items, ok := data["items"].([]any); ok {
-			for _, item := range items {
-				if group, ok := item.(map[string]any); ok {
-					group["ratio"] = group["rate_multiplier"]
-				}
-			}
-		}
-	}
-	return compatResponseForMap(value)
-}
-
 func transformNoopBalanceResponse(body []byte) ([]byte, error) {
 	value, err := decodeObject(body)
 	if err != nil {
@@ -636,95 +460,6 @@ func compatResponseForMap(value map[string]any) ([]byte, error) {
 		out["data"] = data
 	}
 	return json.Marshal(out)
-}
-
-func extractModels(body []byte) map[string][]string {
-	value, err := decodeObject(body)
-	if err != nil {
-		return nil
-	}
-	data := value["data"]
-	out := map[string][]string{}
-	if dataObject, ok := data.(map[string]any); ok {
-		if groups, ok := dataObject["groups"].([]any); ok {
-			for _, raw := range groups {
-				group, ok := raw.(map[string]any)
-				if !ok {
-					continue
-				}
-				platform := stringValue(group["platform"])
-				for _, model := range plazaModels(group["models"]) {
-					out[platform] = appendUnique(out[platform], model)
-				}
-			}
-		}
-	}
-	channels, _ := data.([]any)
-	for _, item := range channels {
-		channel, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		platforms, _ := channel["platforms"].([]any)
-		for _, raw := range platforms {
-			platform, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			name := stringValue(platform["platform"])
-			for _, model := range platformModels(platform["supported_models"]) {
-				out[name] = appendUnique(out[name], model)
-			}
-		}
-	}
-	return out
-}
-
-func plazaModels(value any) []string {
-	entries, _ := value.([]any)
-	models := make([]string, 0, len(entries))
-	for _, raw := range entries {
-		if model, ok := raw.(map[string]any); ok {
-			if name := stringValue(model["name"]); name != "" {
-				models = append(models, name)
-			}
-		}
-	}
-	return models
-}
-
-func platformModels(value any) []string {
-	entries, _ := value.([]any)
-	models := make([]string, 0, len(entries))
-	for _, raw := range entries {
-		if model, ok := raw.(map[string]any); ok {
-			if name := stringValue(model["name"]); name != "" {
-				models = append(models, name)
-			}
-		} else if name := stringValue(raw); name != "" {
-			models = append(models, name)
-		}
-	}
-	return models
-}
-
-func uniqueModels(byPlatform map[string][]string) []string {
-	out := []string{}
-	for _, models := range byPlatform {
-		for _, model := range models {
-			out = appendUnique(out, model)
-		}
-	}
-	return out
-}
-
-func appendUnique(items []string, item string) []string {
-	for _, existing := range items {
-		if existing == item {
-			return items
-		}
-	}
-	return append(items, item)
 }
 
 func cloneMap(value map[string]any) map[string]any {
