@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Verify
+        run: |
+          go test ./...
+          go vet ./...
+      - name: Build Linux amd64 release files
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o dist/sub2new ./cmd/sub2new
+          tar -czf dist/sub2new-linux-amd64.tar.gz -C dist sub2new
+          cp docker-compose.yml .env.example dist/
+          cd dist
+          sha256sum sub2new-linux-amd64.tar.gz docker-compose.yml .env.example > checksums.txt
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=ref,event=tag
+            type=raw,value=latest
+      - name: Build and publish Linux amd64 image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          cat > dist/release-notes.md <<'NOTES'
+          New API compatible queries and API calls using the caller's Sub2API API Key.
+
+          - Model discovery, groups, vendors and channels expose the single `Others` group.
+          - Balance queries adapt Sub2API `/v1/usage` without requiring a dashboard login.
+          - Docker images and the static binary target Linux amd64.
+
+          Deploy with the attached `docker-compose.yml` and `.env.example`:
+
+          ```sh
+          cp .env.example .env
+          # Set SUB2NEW_PORT and SUB2API_URL in .env.
+          docker compose pull
+          docker compose up -d
+          ```
+
+          Image: `ghcr.io/gxbrave/sub2new:latest`. Pin the version tag to keep a specific release.
+          SHA-256 checksums for the archive and deployment configuration are included in `checksums.txt`.
+          NOTES
+          gh release create "$RELEASE_TAG" --verify-tag --latest \
+            --title "sub2new $RELEASE_TAG" --notes-file dist/release-notes.md \
+            dist/sub2new-linux-amd64.tar.gz dist/checksums.txt dist/docker-compose.yml dist/.env.example

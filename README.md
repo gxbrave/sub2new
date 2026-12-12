@@ -70,15 +70,13 @@ curl http://127.0.0.1:8080/api/usage/token/ \
 
 ## Docker 部署
 
-在 Linux amd64 服务器的任意空目录中，将下面内容保存为 `docker-compose.yml`。无需预先克隆仓库，Docker 会自动从 GitHub 获取源码并构建镜像。
+在 Linux amd64 服务器的任意空目录中，将下面内容保存为 `docker-compose.yml`。使用预构建镜像即可部署。
 
 ```yaml
 services:
   sub2new:
-    image: sub2new:local
+    image: ghcr.io/gxbrave/sub2new:latest
     platform: linux/amd64
-    build:
-      context: https://github.com/gxbrave/sub2new.git#main
     restart: unless-stopped
     ports:
       - "${SUB2NEW_PORT:-8080}:${SUB2NEW_PORT:-8080}"
@@ -101,27 +99,45 @@ SUB2API_URL=https://你的-sub2api-域名
 启动并检查：
 
 ```bash
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 docker compose logs --tail=50 sub2new
 curl http://127.0.0.1:8081/health
 ```
 
 健康检查应返回 `{"status":"ok"}`。如果更改了 `SUB2NEW_PORT`，同步修改检查命令中的端口。客户端调用地址填写 `http://服务器IP:8081`，API Key 使用用户自己的 Sub2API Key；要求填写 OpenAI Base URL 的客户端使用 `http://服务器IP:8081/v1`。
 
-修改 `.env` 后执行 `docker compose up -d` 应用配置。更新到 GitHub 上最新版本时执行：
+修改 `.env` 后执行 `docker compose up -d` 应用配置。更新镜像时执行：
 
 ```bash
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
+
+`latest` 指向最新发布版本，也可以将镜像标签固定为 `ghcr.io/gxbrave/sub2new:0.1.0`。发布文件和版本说明见 [Releases](https://github.com/gxbrave/sub2new/releases)。
 
 ### 二进制部署
 
-也可以自行编译 Linux amd64 二进制：
+从 Release 下载已编译的 Linux amd64 二进制：
 
 ```bash
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o sub2new ./cmd/sub2new
+curl -fL https://github.com/gxbrave/sub2new/releases/latest/download/sub2new-linux-amd64.tar.gz -o sub2new-linux-amd64.tar.gz
+tar -xzf sub2new-linux-amd64.tar.gz
 SUB2API_URL=http://127.0.0.1:8080 SUB2NEW_LISTEN_ADDR=:8081 ./sub2new
 ```
+
+Release 同时提供 `checksums.txt`、`docker-compose.yml` 和 `.env.example`。自行编译可执行 `make linux-amd64`。
+
+### 发布新版本
+
+推送版本标签后，GitHub Actions 会运行测试、构建并推送镜像，然后创建包含二进制和部署配置的 Release。例如：
+
+```bash
+git tag v0.1.1
+git push origin v0.1.1
+```
+
+该版本发布的镜像标签为 `0.1.1`、`v0.1.1` 和 `latest`，目标平台为 `linux/amd64`。
 
 ## 配置
 

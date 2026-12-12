@@ -1,9 +1,7 @@
 services:
   sub2new:
-    image: sub2new:local
+    image: ghcr.io/gxbrave/sub2new:latest
     platform: linux/amd64
-    build:
-      context: https://github.com/gxbrave/sub2new.git#main
     restart: unless-stopped
     ports:
       - "${SUB2NEW_PORT:-8080}:${SUB2NEW_PORT:-8080}"
