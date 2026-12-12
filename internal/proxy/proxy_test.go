@@ -89,3 +89,15 @@ func TestGroupsAreConvertedToNewAPIMap(t *testing.T) {
 		t.Fatalf("result = %s", result)
 	}
 }
+
+func TestUserModelsCanBeFilteredByGroup(t *testing.T) {
+	body := []byte(`{"code":0,"message":"success","data":{"groups":[{"name":"openai","platform":"openai","models":[{"name":"gpt-a"},{"name":"gpt-b"}]},{"name":"claude","platform":"anthropic","models":[{"name":"claude-a"}]}]}}`)
+	request := httptest.NewRequest(http.MethodGet, "/api/user/models?group=claude", nil)
+	result, err := transformUserModelsResponseForRequest(body, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result) != `{"data":["claude-a"],"message":"","success":true}` {
+		t.Fatalf("result = %s", result)
+	}
+}

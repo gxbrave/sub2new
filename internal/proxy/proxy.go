@@ -88,6 +88,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	copyResponseHeaders(w.Header(), headers)
 	if route.responseTransform != nil {
 		responseBody, err = route.responseTransform(responseBody)
+	} else if route.responseTransformWithRequest != nil {
+		responseBody, err = route.responseTransformWithRequest(responseBody, r)
+	}
+	if route.responseTransform != nil || route.responseTransformWithRequest != nil {
 		if err != nil {
 			status = http.StatusBadGateway
 			responseBody, _ = json.Marshal(map[string]any{"success": false, "message": "invalid response from Sub2API"})
@@ -109,10 +113,11 @@ const (
 )
 
 type route struct {
-	kind              routeKind
-	targetPath        string
-	requestTransform  func([]byte) ([]byte, error)
-	responseTransform func([]byte) ([]byte, error)
+	kind                         routeKind
+	targetPath                   string
+	requestTransform             func([]byte) ([]byte, error)
+	responseTransform            func([]byte) ([]byte, error)
+	responseTransformWithRequest func([]byte, *http.Request) ([]byte, error)
 }
 
 func resolveRoute(method, path string) route {
@@ -135,7 +140,7 @@ func resolveRoute(method, path string) route {
 	case "/api/user/self/groups", "/api/user/groups":
 		return route{kind: routeMapped, targetPath: "/api/v1/groups/available", responseTransform: transformGroupsResponse}
 	case "/api/user/models":
-		return route{kind: routeMapped, targetPath: "/api/v1/model-plaza", responseTransform: transformUserModelsResponse}
+		return route{kind: routeMapped, targetPath: "/api/v1/model-plaza", responseTransformWithRequest: transformUserModelsResponseForRequest}
 	case "/api/models":
 		return route{kind: routeMapped, targetPath: "/api/v1/model-plaza", responseTransform: transformDashboardModelsResponse}
 	case "/api/models/search", "/api/models/missing", "/api/models/square_usage":
@@ -480,6 +485,37 @@ func transformUserModelsResponse(body []byte) ([]byte, error) {
 	modelsByPlatform := extractModels(body)
 	models := uniqueModels(modelsByPlatform)
 	return json.Marshal(map[string]any{"success": true, "message": "", "data": models})
+}
+
+func transformUserModelsResponseForRequest(body []byte, request *http.Request) ([]byte, error) {
+	value, err := decodeObject(body)
+	if err != nil {
+		return body, nil
+	}
+	if isErrorEnvelope(value) {
+		return compatResponseForMap(value)
+	}
+	groupName := strings.TrimSpace(request.URL.Query().Get("group"))
+	if groupName == "" || groupName == "auto" {
+		return transformUserModelsResponse(body)
+	}
+
+	data, _ := value["data"].(map[string]any)
+	filtered := map[string][]string{}
+	if data != nil {
+		groups, _ := data["groups"].([]any)
+		for _, raw := range groups {
+			group, ok := raw.(map[string]any)
+			if !ok || stringValue(group["name"]) != groupName {
+				continue
+			}
+			platform := stringValue(group["platform"])
+			for _, model := range plazaModels(group["models"]) {
+				filtered[platform] = appendUnique(filtered[platform], model)
+			}
+		}
+	}
+	return json.Marshal(map[string]any{"success": true, "message": "", "data": uniqueModels(filtered)})
 }
 
 func transformDashboardModelsResponse(body []byte) ([]byte, error) {

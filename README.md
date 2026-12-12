@@ -17,6 +17,12 @@ Sub2API 没有与 New API 完全相同的渠道余额刷新语义，`/api/channe
 
 模型广场和可用渠道接口受 Sub2API 自身的功能开关控制；如果对应接口返回空列表，请在 Sub2API 管理端启用模型广场或可用渠道展示。
 
+### 分组和模型
+
+`/api/user/groups` 使用用户自己的 JWT 获取可见分组；`/api/user/models?group=名称` 使用模型广场数据筛选该分组的模型，省略 `group` 时返回所有可见分组的模型并集。
+
+`/v1/models` 和聊天请求携带的是 Sub2API API Key。Sub2API API Key 固定绑定一个分组，因此这一类请求只能看到和使用该 Key 对应分组的模型。代理不会把多个分组合并成一枚 Key，也不会把一个分组名伪装成另一个分组。要兼容 New API 的 `auto` 多分组路由，需要后续增加虚拟 Key、分组到多枚 Sub2API Key 的映射，以及按模型选择和失败重试逻辑。
+
 ## Docker 部署
 
 ```bash
