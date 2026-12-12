@@ -21,9 +21,8 @@ const (
 )
 
 // Handler exposes the New API shaped surface and uses the caller's own
-// credentials when talking to Sub2API. It deliberately has no shared backend
-// token: login creates a Sub2API session for that caller, and later requests
-// carry that session's Bearer token.
+// API Key when talking to Sub2API. No login or shared backend token is needed
+// for model calls, discovery, or balance queries.
 type Handler struct {
 	upstream     *url.URL
 	client       *http.Client
@@ -67,6 +66,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if route.kind == routeDiscovery {
 		h.serveDiscovery(w, r, route.discovery)
+		return
+	}
+	if route.kind == routeBalance {
+		h.serveBalance(w, r, route.balance)
+		return
+	}
+	if route.kind == routeStatus {
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "", "data": map[string]any{
+			"system_name": "sub2new", "quota_per_unit": quotaPerDollar,
+		}})
 		return
 	}
 
@@ -113,6 +122,8 @@ const (
 	routeRaw
 	routeMapped
 	routeDiscovery
+	routeBalance
+	routeStatus
 )
 
 type route struct {
@@ -121,13 +132,20 @@ type route struct {
 	requestTransform  func([]byte) ([]byte, error)
 	responseTransform func([]byte) ([]byte, error)
 	discovery         discoveryView
+	balance           balanceView
 }
 
 func resolveRoute(method, path string) route {
 	trimmed := strings.TrimSuffix(path, "/")
 	if method == http.MethodGet {
+		if view, ok := resolveBalance(path); ok {
+			return route{kind: routeBalance, balance: view}
+		}
 		if view, ok := resolveDiscovery(path); ok {
 			return route{kind: routeDiscovery, discovery: view}
+		}
+		if trimmed == "/api/status" {
+			return route{kind: routeStatus}
 		}
 	}
 	if strings.HasPrefix(path, "/v1/") || path == "/v1" || strings.HasPrefix(path, "/v1beta/") || strings.HasPrefix(path, "/backend-api/") {
@@ -143,17 +161,12 @@ func resolveRoute(method, path string) route {
 		return route{kind: routeMapped, targetPath: "/api/v1/auth/refresh", responseTransform: compatResponse}
 	case "/api/user/auth/logout":
 		return route{kind: routeMapped, targetPath: "/api/v1/auth/logout", responseTransform: compatResponse}
-	case "/api/user/self":
-		return route{kind: routeMapped, targetPath: "/api/v1/auth/me", responseTransform: transformProfileResponse}
 	case "/api/token":
 		return route{kind: routeMapped, targetPath: "/api/v1/keys", responseTransform: compatResponse}
 	}
 
 	if strings.HasPrefix(trimmed, "/api/channel/") {
 		suffix := strings.TrimPrefix(trimmed, "/api/channel")
-		if strings.HasPrefix(suffix, "/update_balance") {
-			return route{kind: routeMapped, targetPath: "/api/v1/admin/channels", responseTransform: transformNoopBalanceResponse}
-		}
 		return route{kind: routeMapped, targetPath: "/api/v1/admin/channels" + suffix, responseTransform: compatResponse}
 	}
 	if strings.HasPrefix(trimmed, "/api/token/") {
@@ -388,18 +401,6 @@ func transformAuthData(data map[string]any) ([]byte, error) {
 	return json.Marshal(map[string]any{"success": true, "message": "", "data": data})
 }
 
-func transformProfileResponse(body []byte) ([]byte, error) {
-	value, err := decodeObject(body)
-	if err != nil {
-		return body, nil
-	}
-	data, _ := value["data"].(map[string]any)
-	if data != nil {
-		value["data"] = transformUser(data)
-	}
-	return compatResponseForMap(value)
-}
-
 func transformUser(user map[string]any) map[string]any {
 	out := cloneMap(user)
 	out["group"] = exposedGroup
@@ -434,32 +435,6 @@ func transformUser(user map[string]any) map[string]any {
 	delete(out, "frozen_balance")
 	delete(out, "allowed_groups")
 	return out
-}
-
-func transformNoopBalanceResponse(body []byte) ([]byte, error) {
-	value, err := decodeObject(body)
-	if err != nil {
-		return body, nil
-	}
-	return json.Marshal(map[string]any{
-		"success": true,
-		"message": "Sub2API manages provider balances internally; no channel balance update is required",
-		"data":    value["data"],
-	})
-}
-
-func compatResponseForMap(value map[string]any) ([]byte, error) {
-	if _, ok := value["code"]; !ok {
-		return json.Marshal(value)
-	}
-	out := map[string]any{
-		"success": numberIsZero(value["code"]),
-		"message": stringValue(value["message"]),
-	}
-	if data, ok := value["data"]; ok {
-		out["data"] = data
-	}
-	return json.Marshal(out)
 }
 
 func cloneMap(value map[string]any) map[string]any {

@@ -4,19 +4,18 @@
 
 在客户端中填写转换层地址和用户自己的 **Sub2API API Key**。分组、供应商、渠道和模型查询统一显示为 `Others`，模型范围由这枚 Key 实际绑定的分组决定。代理不需要配置共享 token，也不存储或修改用户 Key。
 
-账户登录等面板接口仍可转发给 Sub2API，使用的是用户 JWT；JWT 与调用模型使用的 API Key 属于两种凭据。下面的分组和模型查询需要使用 API Key。
+普通用户只需要“调用地址 + API Key”，无需登录、JWT 或管理员 token。部署方仅需配置 `SUB2API_URL`，每次请求均使用客户端自己的 Key 查询和调用。
 
 ## 已覆盖的首版接口
 
-- `POST /api/user/login`、`POST /api/user/login/2fa`、`POST /api/user/auth/refresh`、`POST /api/user/auth/logout`
 - `GET /api/user/self`、`/api/user/groups`、`/api/user/self/groups`、`/api/user/models`
 - `GET /api/models`、`/api/models/`、`/api/channel/models`、`/api/channel/models_enabled`
 - `GET /api/channel/`、`/api/group/`、`/api/vendors/` 的基础查询转换
 - `GET /v1/models`、`/models` 返回当前 Key 的模型列表，模型 `owned_by` 统一为 `Others`
+- `GET /api/usage/token/`、`/api/user/token/status`、`/dashboard/billing/subscription`、`/dashboard/billing/usage` 提供余额和已用额度兼容格式
+- `GET /api/channel/update_balance/1` 查询当前 Key 的余额
 - 其余 `/v1/*`、`/v1beta/*` 和 `/backend-api/*` 请求透传
-- `GET /health`
-
-Sub2API 没有与 New API 完全相同的渠道余额刷新语义，`/api/channel/update_balance` 会经过后端管理员鉴权后返回兼容成功响应；实际供应商账号和余额由 Sub2API 自己管理。
+- `GET /health`、`/api/status`
 
 ### 分组和模型
 
@@ -47,6 +46,28 @@ curl 'http://127.0.0.1:8080/api/user/models?group=Others' \
   -H "Authorization: Bearer $SUB2API_API_KEY"
 ```
 
+### 余额查询
+
+余额接口统一使用同一枚 API Key 请求 Sub2API 的 `GET /v1/usage`，无需 JWT。New API 的余额额度按 `1 USD = 500000 quota` 转换，`/api/status` 返回对应的 `quota_per_unit`。
+
+| 客户端接口 | 返回内容 |
+| --- | --- |
+| `/api/usage/token/` | `data.total_available` 为剩余额度，已知时同时返回 `total_used`、`total_granted`；`code` 为布尔值 |
+| `/api/user/self` | 当前 Key 可查询的 `quota`、`group:Others`，已知时提供 `used_quota` 和 `request_count` |
+| `/api/user/token/status` | `credit_summary` 格式的额度，过期时间为毫秒 |
+| `/dashboard/billing/subscription`、`/v1/dashboard/billing/subscription` | USD 格式的额度上限与有效期 |
+| `/dashboard/billing/usage`、`/v1/dashboard/billing/usage` | 已用金额（美分）；与上限接口组合可计算剩余额度 |
+| `/api/channel/update_balance`、`/api/channel/update_balance/1` | 当前 Key 的余额（USD） |
+
+优先采用 Sub2API 返回的 `remaining`，缺失时使用 Key 总额度、钱包余额或最紧的周期额度。`balance_source` 用于区分钱包（`wallet`）、Key 总额度（`key_quota`）、订阅（`subscription`）和周期额度（`rate_limit`）；周期额度代表当前窗口剩余可用额。
+
+余额摘要中的已用金额来自 Key 配额或 `usage.total.actual_cost`。后端未提供已用信息时省略对应字段，旧版 billing 接口会报告缺失；后端未提供有限余额或返回不限额订阅时会明确报错。所有查询按请求隔离，鉴权和限流错误会保留。
+
+```bash
+curl http://127.0.0.1:8080/api/usage/token/ \
+  -H "Authorization: Bearer $SUB2API_API_KEY"
+```
+
 ## Docker 部署
 
 ```bash
@@ -60,7 +81,7 @@ curl http://127.0.0.1:8080/health
 
 ```bash
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o sub2new ./cmd/sub2new
-SUB2API_URL=http://127.0.0.1:8080 ./sub2new
+SUB2API_URL=http://127.0.0.1:8080 SUB2NEW_LISTEN_ADDR=:8081 ./sub2new
 ```
 
 ## 配置
@@ -74,7 +95,7 @@ SUB2API_URL=http://127.0.0.1:8080 ./sub2new
 
 ## 设计边界
 
-New API 的账户密码登录通常使用用户名，而 Sub2API 登录接口使用邮箱；首版把 New API 的 `username` 映射为 Sub2API 的 `email`。登录返回的 JWT 用于面板接口，不能代替分组和模型查询所需的 API Key。管理 API 的写操作和 New API 专有的 access token、支付、插件等接口仍需按实际客户端请求逐步增加映射。
+主要兼容已有 API Key 的客户端查询和模型调用。模型调用能力由后端 Sub2API 与 Key 绑定的真实分组决定；`/api/user/self` 是基于 Key 的余额摘要，不包含账户 ID、邮箱等个人资料。完整账户管理、Key 创建、支付和插件管理不在此接入方式的兼容范围内。
 
 请在已获授权的内部部署和合法服务条款范围内使用，并为转换端点配置 HTTPS、访问日志脱敏和入口限流。
 

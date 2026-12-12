@@ -58,9 +58,26 @@ func resolveDiscovery(path string) (discoveryView, bool) {
 }
 
 func (h *Handler) serveDiscovery(w http.ResponseWriter, r *http.Request, view discoveryView) {
-	// Query parameters such as group, format and client_version must not
-	// alter Sub2API's model discovery. Only the caller's API Key determines
-	// its group. Local group filters are applied to the returned models.
+	value, ok := h.requestKeyJSON(w, r, "/v1/models")
+	if !ok {
+		return
+	}
+	models, err := keyModels(value)
+	if err != nil {
+		writeKeyError(w, http.StatusBadGateway, "invalid model list from Sub2API")
+		return
+	}
+
+	if group := r.URL.Query().Get("group"); group != "" && group != exposedGroup {
+		models = []map[string]any{}
+	}
+	writeJSON(w, http.StatusOK, discoveryResponse(view, models))
+}
+
+// requestKeyJSON queries a canonical API Key endpoint without forwarding
+// client-specific management or format parameters. The same key is used for
+// model discovery and usage; neither path can access an administrator identity.
+func (h *Handler) requestKeyJSON(w http.ResponseWriter, r *http.Request, path string) (map[string]any, bool) {
 	upstreamRequest := r.Clone(r.Context())
 	upstreamRequest.URL.RawQuery = ""
 	upstreamRequest.Header.Del("If-None-Match")
@@ -75,15 +92,18 @@ func (h *Handler) serveDiscovery(w http.ResponseWriter, r *http.Request, view di
 
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Vary", "Authorization, X-Api-Key, X-Goog-Api-Key")
-	body, status, _, err := h.doRequest(r.Context(), upstreamRequest, "/v1/models", nil)
+	body, status, headers, err := h.doRequest(r.Context(), upstreamRequest, path, nil)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"success": false, "message": "Sub2API is unavailable"})
-		return
+		writeKeyError(w, http.StatusBadGateway, "Sub2API is unavailable")
+		return nil, false
+	}
+	if retryAfter := headers.Get("Retry-After"); retryAfter != "" {
+		w.Header().Set("Retry-After", retryAfter)
 	}
 	value, err := decodeObject(body)
 	if err != nil || value == nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"success": false, "message": "invalid response from Sub2API"})
-		return
+		writeKeyError(w, http.StatusBadGateway, "invalid response from Sub2API")
+		return nil, false
 	}
 	success, _ := value["success"].(bool)
 	_, hasSuccess := value["success"]
@@ -94,24 +114,20 @@ func (h *Handler) serveDiscovery(w http.ResponseWriter, r *http.Request, view di
 		}
 		value["success"] = false
 		value["message"] = message
+		value["code"] = false
 		delete(value, "data")
 		writeJSON(w, status, value)
-		return
+		return nil, false
 	}
 	if status != http.StatusOK {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"success": false, "message": "unexpected response from Sub2API"})
-		return
+		writeKeyError(w, http.StatusBadGateway, "unexpected response from Sub2API")
+		return nil, false
 	}
-	models, err := keyModels(value)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"success": false, "message": "invalid model list from Sub2API"})
-		return
-	}
+	return value, true
+}
 
-	if group := r.URL.Query().Get("group"); group != "" && group != exposedGroup {
-		models = []map[string]any{}
-	}
-	writeJSON(w, http.StatusOK, discoveryResponse(view, models))
+func writeKeyError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]any{"success": false, "code": false, "message": message})
 }
 
 func keyModels(value map[string]any) ([]map[string]any, error) {
