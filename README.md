@@ -70,14 +70,53 @@ curl http://127.0.0.1:8080/api/usage/token/ \
 
 ## Docker 部署
 
-```bash
-cp .env.example .env
-# 修改 .env 中的 SUB2API_URL
-docker compose up -d --build
-curl http://127.0.0.1:8080/health
+在 Linux amd64 服务器的任意空目录中，将下面内容保存为 `docker-compose.yml`。无需预先克隆仓库，Docker 会自动从 GitHub 获取源码并构建镜像。
+
+```yaml
+services:
+  sub2new:
+    image: sub2new:local
+    platform: linux/amd64
+    build:
+      context: https://github.com/gxbrave/sub2new.git#main
+    restart: unless-stopped
+    ports:
+      - "${SUB2NEW_PORT:-8080}:${SUB2NEW_PORT:-8080}"
+    environment:
+      SUB2API_URL: "${SUB2API_URL:?set the existing Sub2API base URL}"
+      SUB2NEW_LISTEN_ADDR: ":${SUB2NEW_PORT:-8080}"
+      SUB2NEW_REQUEST_TIMEOUT: "${SUB2NEW_REQUEST_TIMEOUT:-60s}"
+      SUB2NEW_MAX_BODY_BYTES: "${SUB2NEW_MAX_BODY_BYTES:-33554432}"
 ```
 
-上面的镜像默认按 Linux `amd64` 构建。也可以直接编译二进制：
+在同一目录创建 `.env`，设置入口端口和后端地址。例如，入口使用 `8081` 端口：
+
+```dotenv
+SUB2NEW_PORT=8081
+SUB2API_URL=https://你的-sub2api-域名
+```
+
+`SUB2NEW_PORT` 同时控制宿主机映射端口与容器内服务监听端口。`SUB2API_URL` 填写容器可以访问的 Sub2API 域名或 IP，不包含 `/v1`；容器中的 `127.0.0.1` 指向 sub2new 容器自身。
+
+启动并检查：
+
+```bash
+docker compose up -d --build
+docker compose logs --tail=50 sub2new
+curl http://127.0.0.1:8081/health
+```
+
+健康检查应返回 `{"status":"ok"}`。如果更改了 `SUB2NEW_PORT`，同步修改检查命令中的端口。客户端调用地址填写 `http://服务器IP:8081`，API Key 使用用户自己的 Sub2API Key；要求填写 OpenAI Base URL 的客户端使用 `http://服务器IP:8081/v1`。
+
+修改 `.env` 后执行 `docker compose up -d` 应用配置。更新到 GitHub 上最新版本时执行：
+
+```bash
+docker compose up -d --build
+```
+
+### 二进制部署
+
+也可以自行编译 Linux amd64 二进制：
 
 ```bash
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o sub2new ./cmd/sub2new
@@ -89,7 +128,8 @@ SUB2API_URL=http://127.0.0.1:8080 SUB2NEW_LISTEN_ADDR=:8081 ./sub2new
 | 变量 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `SUB2API_URL` | 是 | 无 | 已部署 Sub2API 的地址 |
-| `SUB2NEW_LISTEN_ADDR` | 否 | `:8080` | 监听地址 |
+| `SUB2NEW_PORT` | 否 | `8080` | Docker Compose 使用的入口端口，同时设置容器监听端口 |
+| `SUB2NEW_LISTEN_ADDR` | 否 | `:8080` | 二进制部署的监听地址；Compose 根据 `SUB2NEW_PORT` 自动设置 |
 | `SUB2NEW_REQUEST_TIMEOUT` | 否 | `60s` | 单次后端请求超时 |
 | `SUB2NEW_MAX_BODY_BYTES` | 否 | `33554432` | 转换接口请求/响应体上限 |
 
