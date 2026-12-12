@@ -14,7 +14,8 @@
 - `GET /v1/models`、`/models` 返回当前 Key 的模型列表，模型 `owned_by` 统一为 `Others`
 - `GET /api/usage/token/`、`/api/user/token/status`、`/dashboard/billing/subscription`、`/dashboard/billing/usage` 提供余额和已用额度兼容格式
 - `GET /api/channel/update_balance/1` 查询当前 Key 的余额
-- 其余 `/v1/*`、`/v1beta/*` 和 `/backend-api/*` 请求透传
+- 未命中兼容规则的路径、方法和 OPTIONS 请求均透传到 Sub2API，包括原生 `/api/v1/*` 面板、网页资源和上传请求
+- SSE 即时转发、WebSocket 升级和双向通信
 - `GET /health`、`/api/status`
 
 ### 分组和模型
@@ -38,6 +39,8 @@
 例如，Key A 绑定的分组只有 `gpt-a`，Key B 绑定的分组只有 `claude-b`：两者看到的分组名都为 `Others`，模型分别为 `["gpt-a"]` 和 `["claude-b"]`。
 
 聊天等实际调用继续携带原 API Key，由 Sub2API 按这枚 Key 的真实分组调度。转换层不会修改 Key 的分组或创建额外 Key。
+
+Codex 的 `/models`、`/v1/models` 请求携带非空 `client_version` 或 `format=codex` 时，路径、查询参数和模型 manifest 原样透传；`/backend-api/*` 同样直通。普通模型列表请求继续转换为 `Others`。
 
 ```bash
 curl http://127.0.0.1:8080/api/user/groups \
@@ -114,7 +117,46 @@ docker compose pull
 docker compose up -d
 ```
 
-`latest` 指向最新发布版本，也可以将镜像标签固定为 `ghcr.io/gxbrave/sub2new:0.1.0`。发布文件和版本说明见 [Releases](https://github.com/gxbrave/sub2new/releases)。
+`latest` 指向最新发布版本，也可以将镜像标签固定为 `ghcr.io/gxbrave/sub2new:0.1.1`。发布文件和版本说明见 [Releases](https://github.com/gxbrave/sub2new/releases)。
+
+### NGINX 与客户端 IP
+
+新域名可以将整个 `location /` 反代到 sub2new。兼容规则命中时转换，其余 HTTP 请求使用完整反向代理转发，保留原始路径（含转义字符）、查询参数、请求体、Host、认证头、Cookie、响应状态、重定向、响应体和 Trailer；HTTP 逐跳头按协议处理，WebSocket 的 Upgrade 会正确转发。`GET /health` 是 sub2new 自身的健康检查。
+
+完整 NGINX 示例见 [deploy/nginx.conf](deploy/nginx.conf)。下面的 `map` 放在 `http` 中，`location` 放在新域名现有的 `server` 中：
+
+```nginx
+map $http_upgrade $sub2new_connection_upgrade {
+    default upgrade;
+    '' close;
+}
+
+# Inside the server for the new domain:
+location / {
+    proxy_pass http://127.0.0.1:8081;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Port $server_port;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $sub2new_connection_upgrade;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+```
+
+sub2new 保留 NGINX 传入的 `X-Real-IP`、`X-Forwarded-Proto`、`X-Forwarded-Host`、`X-Forwarded-Port`、`Forwarded` 和自定义头；已有 `X-Forwarded-For` 链保留，并追加直接连接 sub2new 的代理 IP（不带端口）。没有转发头时，根据连接来源、Host 和 TLS 补充基础信息。该行为同时适用于兼容查询和直接透传，无需在 sub2new 配置可信代理列表。
+
+Sub2API 最终如何识别客户端 IP，取决于它自身的配置。如果它已经读取 `X-Real-IP` 等转发头，通常无需修改；如果启用了可信代理限制，需将 sub2new 的实际来源地址纳入信任范围，并使 `X-Forwarded-For` 中的代理链与其可信代理配置一致。后端 TCP 连接来源是 sub2new，原始客户端 IP 通过转发头提供。
+
+示例中的 NGINX 作为公网入口，用 `$remote_addr` 重建客户端 IP 头。如果 NGINX 前还有 CDN 或其他代理，先用 NGINX 的 `real_ip` 配置解析它们提供的真实客户端地址。使用 Docker 时，`proxy_pass` 和 `SUB2API_URL` 均填写各容器实际可访问的地址。
 
 ### 二进制部署
 
@@ -126,18 +168,18 @@ tar -xzf sub2new-linux-amd64.tar.gz
 SUB2API_URL=http://127.0.0.1:8080 SUB2NEW_LISTEN_ADDR=:8081 ./sub2new
 ```
 
-Release 同时提供 `checksums.txt`、`docker-compose.yml` 和 `env.example`（下载后保存为 `.env`）。自行编译可执行 `make linux-amd64`。
+Release 同时提供 `checksums.txt`、`docker-compose.yml`、`nginx.conf` 和 `env.example`（下载后保存为 `.env`）。自行编译可执行 `make linux-amd64`。
 
 ### 发布新版本
 
 推送版本标签后，GitHub Actions 会运行测试、构建并推送镜像，然后创建包含二进制和部署配置的 Release。例如：
 
 ```bash
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
-该版本发布的镜像标签为 `0.1.1`、`v0.1.1` 和 `latest`，目标平台为 `linux/amd64`。
+该版本发布的镜像标签为 `0.1.2`、`v0.1.2` 和 `latest`，目标平台为 `linux/amd64`。
 
 ## 配置
 
@@ -146,12 +188,12 @@ git push origin v0.1.1
 | `SUB2API_URL` | 是 | 无 | 已部署 Sub2API 的地址 |
 | `SUB2NEW_PORT` | 否 | `8080` | Docker Compose 使用的入口端口，同时设置容器监听端口 |
 | `SUB2NEW_LISTEN_ADDR` | 否 | `:8080` | 二进制部署的监听地址；Compose 根据 `SUB2NEW_PORT` 自动设置 |
-| `SUB2NEW_REQUEST_TIMEOUT` | 否 | `60s` | 单次后端请求超时 |
+| `SUB2NEW_REQUEST_TIMEOUT` | 否 | `60s` | 兼容查询总超时、透传等待响应头的超时；已开始的 SSE/WebSocket 不受此总时长限制 |
 | `SUB2NEW_MAX_BODY_BYTES` | 否 | `33554432` | 转换接口请求/响应体上限 |
 
 ## 设计边界
 
-主要兼容已有 API Key 的客户端查询和模型调用。模型调用能力由后端 Sub2API 与 Key 绑定的真实分组决定；`/api/user/self` 是基于 Key 的余额摘要，不包含账户 ID、邮箱等个人资料。完整账户管理、Key 创建、支付和插件管理不在此接入方式的兼容范围内。
+主要兼容已有 API Key 的客户端查询和模型调用。模型调用能力由后端 Sub2API 与 Key 绑定的真实分组决定；`/api/user/self` 是基于 Key 的余额摘要，不包含账户 ID、邮箱等个人资料。未适配的 New API 接口会按原路径交给 Sub2API，其能力和鉴权由后端决定；完整账户管理、Key 创建、支付和插件管理尚未实现 New API 格式转换。
 
 请在已获授权的内部部署和合法服务条款范围内使用，并为转换端点配置 HTTPS、访问日志脱敏和入口限流。
 

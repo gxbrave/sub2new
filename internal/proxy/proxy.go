@@ -27,6 +27,7 @@ type Handler struct {
 	upstream     *url.URL
 	client       *http.Client
 	maxBodyBytes int64
+	reverseProxy http.Handler
 }
 
 func New(upstream string, timeout time.Duration, maxBodyBytes int64) http.Handler {
@@ -34,34 +35,28 @@ func New(upstream string, timeout time.Duration, maxBodyBytes int64) http.Handle
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		panic(fmt.Sprintf("invalid SUB2API_URL %q", upstream))
 	}
-	return &Handler{
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableCompression = true
+	transport.ResponseHeaderTimeout = timeout
+	h := &Handler{
 		upstream:     u,
-		client:       &http.Client{Timeout: timeout},
+		client:       &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		maxBodyBytes: maxBodyBytes,
 	}
+	h.reverseProxy = h.newReverseProxy(transport)
+	return h
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodOptions {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if r.URL.Path == healthPath {
+	if r.Method == http.MethodGet && r.URL.Path == healthPath {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 		return
 	}
 
-	route := resolveRoute(r.Method, r.URL.Path)
-	if route.kind == routeUnsupported {
-		writeJSON(w, http.StatusNotFound, map[string]any{
-			"success": false,
-			"message": "sub2new does not support this management endpoint yet",
-		})
-		return
-	}
+	route := resolveRoute(r)
 
 	if route.kind == routeRaw {
-		h.forwardRaw(w, r, r.URL.Path)
+		h.reverseProxy.ServeHTTP(w, r)
 		return
 	}
 	if route.kind == routeDiscovery {
@@ -118,8 +113,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type routeKind uint8
 
 const (
-	routeUnsupported routeKind = iota
-	routeRaw
+	routeRaw routeKind = iota
 	routeMapped
 	routeDiscovery
 	routeBalance
@@ -135,8 +129,12 @@ type route struct {
 	balance           balanceView
 }
 
-func resolveRoute(method, path string) route {
+func resolveRoute(r *http.Request) route {
+	method, path := r.Method, r.URL.Path
 	trimmed := strings.TrimSuffix(path, "/")
+	if r.Header.Get("Upgrade") != "" || isCodexModelsRequest(r) {
+		return route{kind: routeRaw}
+	}
 	if method == http.MethodGet {
 		if view, ok := resolveBalance(path); ok {
 			return route{kind: routeBalance, balance: view}
@@ -148,7 +146,7 @@ func resolveRoute(method, path string) route {
 			return route{kind: routeStatus}
 		}
 	}
-	if strings.HasPrefix(path, "/v1/") || path == "/v1" || strings.HasPrefix(path, "/v1beta/") || strings.HasPrefix(path, "/backend-api/") {
+	if method != http.MethodPost {
 		return route{kind: routeRaw}
 	}
 
@@ -161,44 +159,17 @@ func resolveRoute(method, path string) route {
 		return route{kind: routeMapped, targetPath: "/api/v1/auth/refresh", responseTransform: compatResponse}
 	case "/api/user/auth/logout":
 		return route{kind: routeMapped, targetPath: "/api/v1/auth/logout", responseTransform: compatResponse}
-	case "/api/token":
-		return route{kind: routeMapped, targetPath: "/api/v1/keys", responseTransform: compatResponse}
 	}
-
-	if strings.HasPrefix(trimmed, "/api/channel/") {
-		suffix := strings.TrimPrefix(trimmed, "/api/channel")
-		return route{kind: routeMapped, targetPath: "/api/v1/admin/channels" + suffix, responseTransform: compatResponse}
-	}
-	if strings.HasPrefix(trimmed, "/api/token/") {
-		suffix := strings.TrimPrefix(trimmed, "/api/token")
-		return route{kind: routeMapped, targetPath: "/api/v1/keys" + suffix, responseTransform: compatResponse}
-	}
-
-	// The gateway API is intentionally handled as a transparent stream. This
-	// keeps SSE, file uploads, and future OpenAI-compatible endpoints intact.
-	if method == http.MethodGet && (path == "/" || path == "/api/status") {
-		return route{kind: routeMapped, targetPath: "/health", responseTransform: compatResponse}
-	}
-	return route{kind: routeUnsupported}
+	return route{kind: routeRaw}
 }
 
-func (h *Handler) forwardRaw(w http.ResponseWriter, r *http.Request, path string) {
-	target := h.targetURL(path, r.URL.RawQuery)
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, target, r.Body)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"success": false, "message": "invalid upstream URL"})
-		return
+func isCodexModelsRequest(r *http.Request) bool {
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	if r.Method != http.MethodGet || (path != "/models" && path != "/v1/models") {
+		return false
 	}
-	copyRequestHeaders(req.Header, r.Header, r)
-	resp, err := h.client.Do(req)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"success": false, "message": "Sub2API is unavailable"})
-		return
-	}
-	defer resp.Body.Close()
-	copyResponseHeaders(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	query := r.URL.Query()
+	return query.Get("client_version") != "" || query.Get("format") == "codex"
 }
 
 func (h *Handler) doRequest(ctx context.Context, original *http.Request, path string, body []byte) ([]byte, int, http.Header, error) {
@@ -207,7 +178,10 @@ func (h *Handler) doRequest(ctx context.Context, original *http.Request, path st
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	copyRequestHeaders(req.Header, original.Header, original)
+	req.Header = original.Header.Clone()
+	removeHopHeaders(req.Header)
+	h.forwardHeaders(req.Header, original)
+	req.Host = original.Host
 	if body == nil {
 		req.Body = http.NoBody
 	}
@@ -248,25 +222,6 @@ func (h *Handler) targetURL(path, rawQuery string) string {
 	return u.String()
 }
 
-func copyRequestHeaders(dst, src http.Header, r *http.Request) {
-	for key, values := range src {
-		if isHopByHopHeader(key) || strings.EqualFold(key, "Host") {
-			continue
-		}
-		for _, value := range values {
-			dst.Add(key, value)
-		}
-	}
-	if forwarded := strings.TrimSpace(src.Get("X-Forwarded-For")); forwarded != "" {
-		dst.Set("X-Forwarded-For", forwarded+", "+r.RemoteAddr)
-	} else if r.RemoteAddr != "" {
-		dst.Set("X-Forwarded-For", r.RemoteAddr)
-	}
-	if dst.Get("X-Forwarded-Proto") == "" {
-		dst.Set("X-Forwarded-Proto", requestScheme(r))
-	}
-}
-
 func copyResponseHeaders(dst, src http.Header) {
 	for key, values := range src {
 		if isHopByHopHeader(key) || strings.EqualFold(key, "Content-Length") {
@@ -287,7 +242,7 @@ func requestScheme(r *http.Request) string {
 
 func isHopByHopHeader(key string) bool {
 	switch strings.ToLower(key) {
-	case "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade":
+	case "connection", "proxy-connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade":
 		return true
 	default:
 		return false
