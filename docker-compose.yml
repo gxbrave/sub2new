@@ -1,0 +1,11 @@
+services:
+  sub2new:
+    image: ghcr.io/gxbrave/sub2new:latest
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      SUB2API_URL: ${SUB2API_URL:?set the existing Sub2API base URL}
+      SUB2NEW_LISTEN_ADDR: ":8080"
+      SUB2NEW_REQUEST_TIMEOUT: 60s
