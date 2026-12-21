@@ -50,6 +50,14 @@ curl 'http://127.0.0.1:8080/api/user/models?group=Others' \
   -H "Authorization: Bearer $SUB2API_API_KEY"
 ```
 
+### Gemini 生图
+
+当模型名含有 `image` 或 `banana`（忽略大小写）时，sub2new 会在发送请求前移除 `generationConfig.temperature` 或 `generation_config.temperature`。例如 `vendor-Image-v2`、`NanoBanana-Pro` 都会匹配。保留 `topP`、尺寸、提示词、原图、参考图和其他参数。无需维护模型名单，插件和 NGINX 无需额外配置。
+
+此规则适用于 `POST /v1beta/models/{模型}:generateContent` 和 `:streamGenerateContent`，也支持 `/v1/models/` 与 `/antigravity/v1beta/models/` 前缀。只检查路径中的模型名。聊天、批处理和其他模型的请求保持原样。响应继续由反向代理转发，支持 SSE，不会因参数报错自动重试。
+
+匹配的未压缩 JSON 请求受 `SUB2NEW_MAX_BODY_BYTES` 限制（默认 32 MiB，含 Base64 数据）。如上传多张大图时遇到 413，可根据可用内存和并发量调高该值。压缩请求原样透传。
+
 ### 余额查询
 
 余额接口统一使用同一枚 API Key 请求 Sub2API 的 `GET /v1/usage`，无需 JWT。New API 的余额额度按 `1 USD = 500000 quota` 转换，`/api/status` 返回对应的 `quota_per_unit`。
@@ -118,7 +126,7 @@ docker compose pull
 docker compose up -d
 ```
 
-`latest` 指向最新发布版本，也可以将镜像标签固定为 `ghcr.io/gxbrave/sub2new:0.1.2`。发布文件和版本说明见 [Releases](https://github.com/gxbrave/sub2new/releases)。
+`latest` 指向最新发布版本，也可以将镜像标签固定为 `ghcr.io/gxbrave/sub2new:0.1.3`。发布文件和版本说明见 [Releases](https://github.com/gxbrave/sub2new/releases)。
 
 ### 浏览器与 Photoshop 插件
 
@@ -126,7 +134,7 @@ docker compose up -d
 
 从 v0.1.2 起，只要前置代理将 OPTIONS 和 GET 请求转发给 sub2new，就无需单独配置 NGINX 跨域规则。对于模型、分组、渠道、供应商、余额和状态兼容查询，sub2new 直接为 GET 预检返回 204，允许 `Authorization`、`X-Api-Key`、`X-Goog-Api-Key` 和 `Content-Type`。实际响应（含鉴权错误）允许任意来源读取，包括 WebView 的 `Origin: null`，不启用跨域 Cookie 凭据。模型和余额查询仍由 Sub2API 校验 Key。
 
-普通 OPTIONS、登录、原生 Codex 模型发现以及 Gemini 生图等透传请求保留后端的跨域策略。
+普通 OPTIONS、登录、原生 Codex 模型发现以及 Gemini 生图请求保留后端的跨域策略。
 
 ### NGINX 与客户端 IP
 
@@ -184,11 +192,11 @@ Release 同时提供 `checksums.txt`、`docker-compose.yml`、`nginx.conf` 和 `
 推送版本标签后，GitHub Actions 会运行测试、构建并推送镜像，然后创建包含二进制和部署配置的 Release。例如：
 
 ```bash
-git tag v0.1.2
-git push origin v0.1.2
+git tag v0.1.3
+git push origin v0.1.3
 ```
 
-该版本发布的镜像标签为 `0.1.2`、`v0.1.2` 和 `latest`，目标平台为 `linux/amd64`。
+该版本发布的镜像标签为 `0.1.3`、`v0.1.3` 和 `latest`，目标平台为 `linux/amd64`。
 
 ## 配置
 

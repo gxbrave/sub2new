@@ -56,6 +56,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route := resolveRoute(r)
 
 	if route.kind == routeRaw {
+		if isGeminiImageRequest(r) {
+			h.serveGeminiImage(w, r)
+			return
+		}
 		h.reverseProxy.ServeHTTP(w, r)
 		return
 	}
