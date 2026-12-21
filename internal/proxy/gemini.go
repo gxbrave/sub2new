@@ -39,7 +39,7 @@ func (h *Handler) serveGeminiImage(w http.ResponseWriter, r *http.Request) {
 		writeKeyError(w, http.StatusRequestEntityTooLarge, err.Error())
 		return
 	}
-	if updated, changed := removeImageTemperature(body); changed {
+	if updated, changed := removeImageSamplingParams(body); changed {
 		body = updated
 		r.Header.Del("Content-Length")
 		r.Header.Del("Content-MD5")
@@ -55,7 +55,7 @@ func (h *Handler) serveGeminiImage(w http.ResponseWriter, r *http.Request) {
 
 // Keep numbers and opaque image data as raw JSON. Leave the original bytes
 // untouched when there is no matching field or the upstream must validate it.
-func removeImageTemperature(body []byte) ([]byte, bool) {
+func removeImageSamplingParams(body []byte) ([]byte, bool) {
 	var payload map[string]json.RawMessage
 	if json.Unmarshal(body, &payload) != nil {
 		return body, false
@@ -66,10 +66,14 @@ func removeImageTemperature(body []byte) ([]byte, bool) {
 		if raw, ok := payload[name]; !ok || json.Unmarshal(raw, &config) != nil {
 			continue
 		}
-		if _, ok := config["temperature"]; !ok {
+		before := len(config)
+		delete(config, "temperature")
+		delete(config, "topP")
+		delete(config, "top_p")
+		delete(config, "topp")
+		if len(config) == before {
 			continue
 		}
-		delete(config, "temperature")
 		encoded, err := json.Marshal(config)
 		if err != nil {
 			return body, false

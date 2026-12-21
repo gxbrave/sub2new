@@ -52,7 +52,7 @@ curl 'http://127.0.0.1:8080/api/user/models?group=Others' \
 
 ### Gemini 生图
 
-当模型名含有 `image` 或 `banana`（忽略大小写）时，sub2new 会在发送请求前移除 `generationConfig.temperature` 或 `generation_config.temperature`。例如 `vendor-Image-v2`、`NanoBanana-Pro` 都会匹配。保留 `topP`、尺寸、提示词、原图、参考图和其他参数。无需维护模型名单，插件和 NGINX 无需额外配置。
+当模型名含有 `image` 或 `banana`（忽略大小写）时，sub2new 会在发送请求前移除 `generationConfig` 或 `generation_config` 中的 `temperature` 和 `topP`（含 `top_p`、`topp` 写法）。例如 `vendor-Image-v2`、`NanoBanana-Pro` 都会匹配。尺寸、提示词、原图、参考图和其他参数保持不变。无需维护模型名单，插件和 NGINX 无需额外配置。
 
 此规则适用于 `POST /v1beta/models/{模型}:generateContent` 和 `:streamGenerateContent`，也支持 `/v1/models/` 与 `/antigravity/v1beta/models/` 前缀。只检查路径中的模型名。聊天、批处理和其他模型的请求保持原样。响应继续由反向代理转发，支持 SSE，不会因参数报错自动重试。
 
@@ -126,7 +126,7 @@ docker compose pull
 docker compose up -d
 ```
 
-`latest` 指向最新发布版本，也可以将镜像标签固定为 `ghcr.io/gxbrave/sub2new:0.1.3`。发布文件和版本说明见 [Releases](https://github.com/gxbrave/sub2new/releases)。
+`latest` 指向最新发布版本，也可以将镜像标签固定为 `ghcr.io/gxbrave/sub2new:0.1.4`。发布文件和版本说明见 [Releases](https://github.com/gxbrave/sub2new/releases)。
 
 ### 浏览器与 Photoshop 插件
 
@@ -192,11 +192,11 @@ Release 同时提供 `checksums.txt`、`docker-compose.yml`、`nginx.conf` 和 `
 推送版本标签后，GitHub Actions 会运行测试、构建并推送镜像，然后创建包含二进制和部署配置的 Release。例如：
 
 ```bash
-git tag v0.1.3
-git push origin v0.1.3
+git tag v0.1.4
+git push origin v0.1.4
 ```
 
-该版本发布的镜像标签为 `0.1.3`、`v0.1.3` 和 `latest`，目标平台为 `linux/amd64`。
+该版本发布的镜像标签为 `0.1.4`、`v0.1.4` 和 `latest`，目标平台为 `linux/amd64`。
 
 ## 配置
 

@@ -39,14 +39,17 @@ func TestGeminiImageModelMatching(t *testing.T) {
 	}
 }
 
-func TestGeminiImageTemperature(t *testing.T) {
-	const original = `{"contents":[{"parts":[{"text":"temperature: 0.8"},{"inlineData":{"mimeType":"image/png","data":"AA+/="}}]}],"generationConfig":{"temperature":0.8,"topP":0.95,"imageConfig":{"imageSize":"2K"},"maxOutputTokens":8192,"responseModalities":["IMAGE","TEXT"]},"temperature":1,"extra":{"temperature":0.2,"id":9007199254740993}}`
-	const unchanged = " { \"generationConfig\" : {\"topP\": 0.95} } "
+func TestGeminiImageSamplingParams(t *testing.T) {
+	const original = `{"contents":[{"parts":[{"text":"temperature: 0.8"},{"inlineData":{"mimeType":"image/png","data":"AA+/="}}]}],"generationConfig":{"temperature":0.8,"topP":0.95,"imageConfig":{"imageSize":"2K"},"maxOutputTokens":8192,"responseModalities":["IMAGE","TEXT"]},"temperature":1,"extra":{"temperature":0.2,"topP":0.8,"top_p":0.1,"id":9007199254740993}}`
+	const unchanged = ` { "generationConfig" : {"topK": 30} } `
 	for _, tc := range []struct {
 		path, body, want, encoding string
 	}{
-		{"/v1beta/models/next-IMAGE:generateContent?x=a%2Fb&x=1", original, strings.Replace(original, `"temperature":0.8,`, "", 1), ""},
-		{"/v1beta/models/BanaNa-v9:streamGenerateContent?alt=sse", `{"generation_config":{"temperature":0,"top_p":1}}`, `{"generation_config":{"top_p":1}}`, ""},
+		{"/v1beta/models/next-IMAGE:generateContent?x=a%2Fb&x=1", original, strings.Replace(original, `"temperature":0.8,"topP":0.95,`, "", 1), ""},
+		{"/v1beta/models/BanaNa-v9:streamGenerateContent?alt=sse", `{"generation_config":{"temperature":0,"top_p":1}}`, `{"generation_config":{}}`, ""},
+		{"/v1beta/models/banana:generateContent", `{"generationConfig":{"topP":0.95,"topK":40}}`, `{"generationConfig":{"topK":40}}`, ""},
+		{"/v1beta/models/image:streamGenerateContent", `{"generationConfig":{"top_p":0},"generation_config":{"topP":null}}`, `{"generationConfig":{},"generation_config":{}}`, ""},
+		{"/v1beta/models/image:generateContent", `{"generationConfig":{"temperature":1,"topP":1,"top_p":1,"topp":1,"seed":12}}`, `{"generationConfig":{"seed":12}}`, ""},
 		{"/v1beta/models/banana:generateContent", `{"generationConfig":{"temperature":null}}`, `{"generationConfig":{}}`, ""},
 		{"/v1beta/models/banana:generateContent", unchanged, unchanged, ""},
 		{"/v1beta/models/banana:generateContent", "{invalid", "{invalid", ""},

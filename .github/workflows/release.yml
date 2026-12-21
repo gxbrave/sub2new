@@ -72,7 +72,7 @@ jobs:
           cat > dist/release-notes.md <<'NOTES'
           New API compatible queries and API calls using the caller's Sub2API API Key.
 
-          - Gemini `generateContent` and `streamGenerateContent` requests now omit the temperature setting when the model name contains `image` or `banana` (case-insensitive). Other parameters, including `topP`, are preserved.
+          - Gemini `generateContent` and `streamGenerateContent` requests omit both `temperature` and `topP` (including `top_p` and `topp`) from the generation config when the model name contains `image` or `banana` (case-insensitive). Other parameters are preserved.
           - The request size limit for matching uncompressed payloads is `SUB2NEW_MAX_BODY_BYTES` (32 MiB by default, including Base64 data).
           - Model discovery, groups, vendors and channels expose the single `Others` group.
           - Balance queries adapt Sub2API `/v1/usage` without requiring a dashboard login.
