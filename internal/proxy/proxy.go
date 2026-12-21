@@ -59,6 +59,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.reverseProxy.ServeHTTP(w, r)
 		return
 	}
+	if route.kind == routeDiscovery || route.kind == routeBalance || route.kind == routeStatus {
+		// WebViews can send Origin: null. Allow explicit API keys from any
+		// origin, without granting access to browser session credentials.
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		if r.Method == http.MethodOptions {
+			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, X-Api-Key, X-Goog-Api-Key, Content-Type")
+			w.Header().Set("Access-Control-Max-Age", "600")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
 	if route.kind == routeDiscovery {
 		h.serveDiscovery(w, r, route.discovery)
 		return
@@ -132,7 +144,13 @@ type route struct {
 func resolveRoute(r *http.Request) route {
 	method, path := r.Method, r.URL.Path
 	trimmed := strings.TrimSuffix(path, "/")
-	if r.Header.Get("Upgrade") != "" || isCodexModelsRequest(r) {
+	// Resolve a browser's GET preflight exactly like its eventual request.
+	// Keep the original method intact for passthrough routes.
+	if method == http.MethodOptions && r.Header.Get("Origin") != "" &&
+		r.Header.Get("Access-Control-Request-Method") == http.MethodGet {
+		method = http.MethodGet
+	}
+	if r.Header.Get("Upgrade") != "" || (method == http.MethodGet && isCodexModelsRequest(r)) {
 		return route{kind: routeRaw}
 	}
 	if method == http.MethodGet {
@@ -165,7 +183,7 @@ func resolveRoute(r *http.Request) route {
 
 func isCodexModelsRequest(r *http.Request) bool {
 	path := strings.TrimSuffix(r.URL.Path, "/")
-	if r.Method != http.MethodGet || (path != "/models" && path != "/v1/models") {
+	if path != "/models" && path != "/v1/models" {
 		return false
 	}
 	query := r.URL.Query()

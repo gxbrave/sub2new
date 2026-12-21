@@ -14,6 +14,7 @@
 - `GET /v1/models`、`/models` 返回当前 Key 的模型列表，模型 `owned_by` 统一为 `Others`
 - `GET /api/usage/token/`、`/api/user/token/status`、`/dashboard/billing/subscription`、`/dashboard/billing/usage` 提供余额和已用额度兼容格式
 - `GET /api/channel/update_balance/1` 查询当前 Key 的余额
+- 浏览器和 WebView 可以携带 API Key 跨域读取上述兼容查询和 `/api/status`，sub2new 在本地处理对应的 GET 预检
 - 未命中兼容规则的路径、方法和 OPTIONS 请求均透传到 Sub2API，包括原生 `/api/v1/*` 面板、网页资源和上传请求
 - SSE 即时转发、WebSocket 升级和双向通信
 - `GET /health`、`/api/status`
@@ -117,7 +118,15 @@ docker compose pull
 docker compose up -d
 ```
 
-`latest` 指向最新发布版本，也可以将镜像标签固定为 `ghcr.io/gxbrave/sub2new:0.1.1`。发布文件和版本说明见 [Releases](https://github.com/gxbrave/sub2new/releases)。
+`latest` 指向最新发布版本，也可以将镜像标签固定为 `ghcr.io/gxbrave/sub2new:0.1.2`。发布文件和版本说明见 [Releases](https://github.com/gxbrave/sub2new/releases)。
+
+### 浏览器与 Photoshop 插件
+
+在 Photoshop 插件的 Others 设置中填写站点根地址（例如 `https://new-api.example.com`）和自己的 API Key。插件会自行追加 `/v1/models`，地址末尾无需填写 `/v1`。如果面板只显示部分模型，请检查插件自身的图像模型筛选条件。
+
+从 v0.1.2 起，只要前置代理将 OPTIONS 和 GET 请求转发给 sub2new，就无需单独配置 NGINX 跨域规则。对于模型、分组、渠道、供应商、余额和状态兼容查询，sub2new 直接为 GET 预检返回 204，允许 `Authorization`、`X-Api-Key`、`X-Goog-Api-Key` 和 `Content-Type`。实际响应（含鉴权错误）允许任意来源读取，包括 WebView 的 `Origin: null`，不启用跨域 Cookie 凭据。模型和余额查询仍由 Sub2API 校验 Key。
+
+普通 OPTIONS、登录、原生 Codex 模型发现以及 Gemini 生图等透传请求保留后端的跨域策略。
 
 ### NGINX 与客户端 IP
 

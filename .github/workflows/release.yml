@@ -74,6 +74,7 @@ jobs:
 
           - Model discovery, groups, vendors and channels expose the single `Others` group.
           - Balance queries adapt Sub2API `/v1/usage` without requiring a dashboard login.
+          - Browser and WebView clients can query compatible GET endpoints with API keys. The gateway answers CORS preflights locally, including for `Origin: null`, without enabling cross-origin cookies.
           - Unmatched HTTP requests, native Codex model discovery, SSE and WebSocket traffic pass through to Sub2API.
           - Ingress forwarding headers are preserved, and proxy IPs are appended to X-Forwarded-For without ports.
           - An NGINX reverse proxy example is attached as `nginx.conf`.
